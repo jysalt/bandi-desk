@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from input_win import _without_pyinstaller_env
+from input_win import ELEVATED_FLAG, _without_pyinstaller_env, relaunch_elevated
 from overlay_logic import InputArbiter, OverlayState
 from sprite_layers import CLICK, IDLE
 
@@ -86,6 +86,15 @@ class TestOverlayLogic(unittest.TestCase):
         finally:
             for k in ("_PYI_PARENT_PROCESS_LEVEL", "_MEIPASS2", "BANDI_KEEP"):
                 os.environ.pop(k, None)
+
+    def test_no_elevation_loop(self):
+        # 승격 재실행으로 뜬 프로세스는 다시 승격하지 않는다 (루프 방지)
+        old = sys.argv
+        sys.argv = [old[0], ELEVATED_FLAG]
+        try:
+            self.assertFalse(relaunch_elevated())
+        finally:
+            sys.argv = old
 
 
 if __name__ == "__main__":

@@ -301,7 +301,8 @@ class Overlay:
             self._tray = None
 
     def _relaunch_elevated(self) -> None:
-        if relaunch_elevated():
+        # 메뉴에서 사용자가 직접 누른 승격이라 루프 방지 플래그를 우회한다
+        if relaunch_elevated(force=True):
             self._quit()
 
     def _menu(self, e: tk.Event) -> None:

@@ -299,8 +299,19 @@ def foreground_higher_integrity() -> bool:
 
 
 def is_elevated() -> bool:
-    rid = own_integrity_rid()
-    return rid is not None and rid >= 0x3000
+    # IsUserAnAdmin 사용. 토큰 무결성 수준 조회는 ctypes 기본 반환형(int)이
+    # 64비트 HANDLE을 잘라먹어 승격 후에도 False가 나올 수 있고, 그러면
+    # main()이 승격 재실행을 무한 반복한다(마우스 작업중 커서만 계속 돎).
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        rid = own_integrity_rid()
+        return rid is not None and rid >= 0x3000
+
+
+ELEVATED_FLAG = "--bandi-elevated"
 
 
 @contextmanager
@@ -322,16 +333,25 @@ def _without_pyinstaller_env():
         os.environ.update(removed)
 
 
-def relaunch_elevated() -> bool:
-    """관리자 권한으로 다시 실행 (UAC). 성공하면 True, 거부하면 False."""
+def relaunch_elevated(force: bool = False) -> bool:
+    """관리자 권한으로 다시 실행 (UAC). 성공하면 True, 거부하면 False.
+
+    승격 재실행으로 뜬 프로세스(ELEVATED_FLAG 보유)는 다시 승격하지 않는다.
+    권한 판정이 어떤 이유로든 틀려도 재실행 루프에 빠지지 않게 하는 안전장치.
+    수동 토글처럼 사용자가 직접 누른 경우만 force=True로 우회한다.
+    """
     if sys.platform != "win32":
         return False
+    if ELEVATED_FLAG in sys.argv and not force:
+        return False
     try:
+        args = [a for a in sys.argv[1:] if a != ELEVATED_FLAG]
+        args.append(ELEVATED_FLAG)
         if getattr(sys, "frozen", False):
-            exe, args = sys.executable, sys.argv[1:]
+            exe = sys.executable
         else:
             exe = sys.executable
-            args = [sys.argv[0]] + sys.argv[1:]
+            args = [sys.argv[0]] + args
         params = subprocess.list2cmdline(args)
         with _without_pyinstaller_env():
             rc = ctypes.windll.shell32.ShellExecuteW(
