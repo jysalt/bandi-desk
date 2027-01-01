@@ -2,7 +2,8 @@
 
 사용자의 마우스 클릭/키보드 입력을 따라 무민이 움직인다.
 손 역할 고정: 왼쪽 손=마우스, 오른쪽 손=키보드(한 손만). 시선 7시 고정.
-- 입력 감지: ctypes GetAsyncKeyState / GetCursorPos 폴링만 사용.
+- 입력 감지: 저수준 훅 + Raw Input + GetAsyncKeyState 폴링 병행.
+  관리자 권한 게임에서 막히면 자동 승격(UAC)을 제안한다.
 - 어떤 키를 눌렀는지는 기록·저장·전송하지 않는다. 눌림 여부(bool)만 본다.
 - 자동실행/서비스 설치 없음. 우클릭 메뉴로 크기 조절/종료.
 """
@@ -16,7 +17,8 @@ from pathlib import Path
 
 from PIL import Image, ImageTk
 
-from overlay_logic import OverlayState
+from input_win import GlobalInput, foreground_higher_integrity, is_elevated, relaunch_elevated
+from overlay_logic import InputArbiter, OverlayState
 from sprite_layers import CLICK, IDLE, load_frames
 
 KEY_COLOR = "#ff00ff"  # 투명 처리용 크로마키 (그림에 없는 색)
@@ -41,14 +43,17 @@ class InputSampler:
     def __init__(self) -> None:
         self._user32 = ctypes.windll.user32 if sys.platform == "win32" else None
         self._prev_any_key = False
+        self._prev_hook_events = 0
+        self.global_input = GlobalInput()
+        self.global_input.start()
 
     def _down(self, vk: int) -> bool:
         return bool(self._user32.GetAsyncKeyState(vk) & 0x8000)
 
-    def sample(self) -> tuple[int, int, bool, bool]:
-        """(커서x, 커서y, 마우스 눌림, 키 눌림 엣지)"""
+    def sample(self) -> tuple[int, int, bool, bool, bool]:
+        """(커서x, 커서y, 마우스 눌림, 키 눌림 엣지, 키 눌림 유지)"""
         if self._user32 is None:
-            return 0, 0, False, False
+            return 0, 0, False, False, False
 
         class POINT(ctypes.Structure):
             _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
@@ -58,9 +63,15 @@ class InputSampler:
         mouse_down = any(self._down(vk) for vk in MOUSE_VKS)
         any_key = any(self._down(vk) for vk in KEY_VK_RANGE
                       if vk not in MOUSE_VKS)
-        key_edge = any_key and not self._prev_any_key
+        # 훅/Raw Input 결과와 합친다. 어느 한쪽만 잡아도 반응한다.
+        hook_key, hook_mouse, hook_events = self.global_input.snapshot()
+        mouse_down = mouse_down or hook_mouse
+        any_key = any_key or hook_key
+        key_edge = (any_key and not self._prev_any_key) or \
+            hook_events != self._prev_hook_events
         self._prev_any_key = any_key
-        return pt.x, pt.y, mouse_down, key_edge
+        self._prev_hook_events = hook_events
+        return pt.x, pt.y, mouse_down, key_edge, any_key
 
 
 class PadSampler:
@@ -172,8 +183,11 @@ class Overlay:
         self.state = OverlayState()
         self.sampler = InputSampler()
         self.pad = PadSampler()
-        self._mode = "kbm"
+        self.arbiter = InputArbiter()
         self._pad_until = 0.0
+        self._elevate_prompted = is_elevated()
+        self._higher_since: float | None = None
+        self._last_integrity_check = 0.0
         self._current: tuple[str, int, bool] | None = None
         self._last_t = time.perf_counter()
         self._last_topmost = 0.0
@@ -250,6 +264,7 @@ class Overlay:
             self.root.withdraw()  # 트레이에는 남음
 
     def _quit(self) -> None:
+        self.sampler.global_input.stop()
         if self._tray:
             self._tray.stop()
         self.root.destroy()
@@ -272,6 +287,10 @@ class Overlay:
         except Exception:
             self._tray = None
 
+    def _relaunch_elevated(self) -> None:
+        if relaunch_elevated():
+            self._quit()
+
     def _menu(self, e: tk.Event) -> None:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="크게", command=lambda: self._resize(1))
@@ -282,6 +301,9 @@ class Overlay:
         m.add_checkbutton(label="위치 고정", onvalue=True, offvalue=False,
                           variable=tk.BooleanVar(value=self.locked),
                           command=self._toggle_lock)
+        if not is_elevated():
+            m.add_command(label="관리자 권한으로 다시 실행 (게임 입력 안 될 때)",
+                          command=self._relaunch_elevated)
         m.add_command(label="숨기기 (트레이에 남음)",
                       command=self._toggle_visible)
         m.add_separator()
@@ -295,6 +317,25 @@ class Overlay:
         self.settings["size_idx"] = self.size_idx
         save_settings(self.settings)
 
+    def _maybe_elevate(self, now: float) -> None:
+        """관리자 권한 게임이 3초 이상 포그라운드면 한 번만 승격 제안(UAC).
+
+        낮은 권한에서는 훅/Raw Input/GetAsyncKeyState가 모두 막힐 수 있어
+        같은 권한으로 다시 실행하는 게 확실한 해결이다. 거부하면 이번
+        실행에서는 다시 묻지 않는다.
+        """
+        if self._elevate_prompted or now - self._last_integrity_check < 1.0:
+            return
+        self._last_integrity_check = now
+        if foreground_higher_integrity():
+            if self._higher_since is None:
+                self._higher_since = now
+            elif now - self._higher_since >= 3.0:
+                self._elevate_prompted = True
+                self._relaunch_elevated()
+        else:
+            self._higher_since = None
+
     def _tick(self) -> None:
         try:
             now = time.perf_counter()
@@ -303,22 +344,25 @@ class Overlay:
             if now - self._last_topmost > 0.4:
                 self._last_topmost = now
                 self._assert_topmost()
-            cx, cy, mouse_down, key_edge = self.sampler.sample()
+            cx, cy, mouse_down, key_edge, key_down = self.sampler.sample()
             # 오버레이 위에서 드래그 중이면 클릭 애니메이션과 겹치지 않게
             if self._drag and mouse_down:
                 mouse_down = False
             else:
                 self._drag = self._drag if mouse_down else None
-            if self.pad.active():
-                self._mode = "pad"
+            pad_now = self.pad.active()
+            if pad_now:
                 self._pad_until = now + 0.15
-            elif mouse_down or key_edge:
-                self._mode = "kbm"
-            if self._mode == "pad" and ("pad", 0, False) in self.frames:
+            # 마지막 입력 장치 우선: 패드 유지 중이어도 키보드·마우스가 이긴다
+            mode = self.arbiter.update(pad_now, mouse_down or key_edge
+                                       or key_down)
+            self._maybe_elevate(now)
+            if mode == "pad" and ("pad", 0, False) in self.frames:
                 frame_key = ("pad", 0, now < self._pad_until)
             else:
                 frame_key = self.state.update(now * 1000, cx, cy,
-                                              mouse_down, key_edge, dt_ms)
+                                              mouse_down, key_edge, dt_ms,
+                                              key_down=key_down)
             if frame_key != self._current:
                 img = self.frames.get(frame_key) or self.frames[(IDLE, 0, False)]
                 self.label.configure(image=img)

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from overlay_logic import OverlayState
+from overlay_logic import InputArbiter, OverlayState
 from sprite_layers import CLICK, IDLE
 
 
@@ -46,6 +46,27 @@ class TestOverlayLogic(unittest.TestCase):
         # 빠르게 움직여도 이동 애니메이션 없이 idle 유지
         self.assertEqual(s.update(16, 900, 900, False, False), (IDLE, 0, False))
         self.assertEqual(s.update(32, 100, 100, False, False), (IDLE, 0, False))
+
+    def test_key_held_keeps_bouncing(self):
+        # 게임 이동 키를 꾹 눌러도 한 번 치고 멈추지 않는다
+        s = OverlayState()
+        _, _, key = s.update(0, 0, 0, False, True, key_down=True)
+        self.assertTrue(key)
+        _, _, key = s.update(150, 0, 0, False, False, key_down=True)
+        self.assertFalse(key)  # 통통 사이클의 쉼 구간
+        _, _, key = s.update(250, 0, 0, False, False, key_down=True)
+        self.assertTrue(key)   # 다시 침
+        _, _, key = s.update(1000, 0, 0, False, False, key_down=False)
+        self.assertFalse(key)
+
+    def test_kbm_wins_over_held_pad(self):
+        # 패드 스틱 유지/드리프트 중에도 키보드·마우스 입력이 이긴다
+        a = InputArbiter()
+        self.assertEqual(a.update(True, False), "pad")
+        self.assertEqual(a.update(True, True), "kbm")
+        self.assertEqual(a.update(True, False), "kbm")   # 패드 놓기 전엔 유지
+        self.assertEqual(a.update(False, False), "kbm")
+        self.assertEqual(a.update(True, False), "pad")   # 다시 입력하면 복귀
 
 
 if __name__ == "__main__":
