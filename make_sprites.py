@@ -14,7 +14,7 @@ from PIL import Image, ImageFilter
 HERE = Path(__file__).parent
 FRAMES = HERE / "assets" / "frames"
 OUT = HERE / "assets"
-CROP = (280, 210, 1480, 860)
+CROP = (280, 160, 1480, 860)
 WIDTH = 1000
 NAMES = ("moomin_idle", "moomin_click", "moomin_key",
          "moomin_mouse_move", "moomin_both")
