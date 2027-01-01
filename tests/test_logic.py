@@ -87,6 +87,39 @@ class TestOverlayLogic(unittest.TestCase):
             for k in ("_PYI_PARENT_PROCESS_LEVEL", "_MEIPASS2", "BANDI_KEEP"):
                 os.environ.pop(k, None)
 
+    def test_autostart_falls_back_when_task_not_queryable(self):
+        # schtasks 등록이 성공으로 끝나도 조회가 안 되면 Run 키로 폴백해야
+        # 체크 표시가 남는다 (눌러도 체크 안 되던 버그)
+        import types
+        from unittest import mock
+        import autostart_win
+
+        store = {}
+
+        class FakeKey:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        fake_winreg = types.SimpleNamespace(
+            HKEY_CURRENT_USER=object(), REG_SZ=1, KEY_SET_VALUE=2,
+            CreateKey=lambda *a: FakeKey(),
+            OpenKey=lambda *a: FakeKey(),
+            SetValueEx=lambda k, name, r, t, v: store.__setitem__(name, v),
+            QueryValueEx=lambda k, name: (store[name], 1),
+            DeleteValue=lambda k, name: store.pop(name),
+        )
+        # /create 는 성공, /query 는 항상 실패하는 상황
+        fake_schtasks = lambda *args: args[0] == "/create"
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(autostart_win, "_schtasks", fake_schtasks), \
+                mock.patch.dict(sys.modules, {"winreg": fake_winreg}):
+            self.assertTrue(autostart_win.set_enabled(True))
+            self.assertIn(autostart_win.RUN_VALUE, store)
+            self.assertTrue(autostart_win.is_enabled())
+
     def test_no_elevation_loop(self):
         # 승격 재실행으로 뜬 프로세스는 다시 승격하지 않는다 (루프 방지)
         old = sys.argv

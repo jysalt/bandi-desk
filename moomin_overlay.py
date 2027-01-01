@@ -250,8 +250,11 @@ class Overlay:
         self._drag = None
         save_settings(self.settings)
 
-    def _toggle_autostart(self) -> None:
-        autostart_set(not autostart_enabled())
+    def _toggle_autostart(self, var: tk.BooleanVar) -> None:
+        # 클릭 시 Tk가 var를 먼저 토글하므로 그 값이 원하는 상태다.
+        # 실제 등록 결과로 다시 맞춰, 실패하면 체크가 남지 않게 한다.
+        autostart_set(bool(var.get()))
+        var.set(autostart_enabled())
 
     def _place(self) -> None:
         # 저장된 위치 그대로 (모니터 경계 넘어 드래그한 위치 포함),
@@ -302,18 +305,26 @@ class Overlay:
 
     def _menu(self, e: tk.Event) -> None:
         m = tk.Menu(self.root, tearoff=0)
+        # 체크 변수는 참조를 들고 있어야 한다. 임시 객체면 GC가 Tcl 변수를
+        # 지워 체크 표시가 사라진다.
+        self._menu_vars = {
+            "flipped": tk.BooleanVar(value=self.flipped),
+            "locked": tk.BooleanVar(value=self.locked),
+            "autostart": tk.BooleanVar(value=autostart_enabled()),
+        }
         m.add_command(label="크게", command=lambda: self._resize(1))
         m.add_command(label="작게", command=lambda: self._resize(-1))
         m.add_checkbutton(label="좌우반전", onvalue=True, offvalue=False,
-                          variable=tk.BooleanVar(value=self.flipped),
+                          variable=self._menu_vars["flipped"],
                           command=self._toggle_flip)
         m.add_checkbutton(label="위치 고정", onvalue=True, offvalue=False,
-                          variable=tk.BooleanVar(value=self.locked),
+                          variable=self._menu_vars["locked"],
                           command=self._toggle_lock)
+        autostart_var = self._menu_vars["autostart"]
         m.add_checkbutton(
             label="윈도우 시작 시 실행", onvalue=True, offvalue=False,
-            variable=tk.BooleanVar(value=autostart_enabled()),
-            command=self._toggle_autostart)
+            variable=autostart_var,
+            command=lambda: self._toggle_autostart(autostart_var))
         m.add_separator()
         m.add_command(label="종료", command=self._quit)
         m.tk_popup(e.x_root, e.y_root)
