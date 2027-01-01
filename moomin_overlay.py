@@ -7,6 +7,8 @@
 - 자동실행/서비스 설치 없음. 우클릭 메뉴로 크기 조절/종료.
 """
 import ctypes
+import json
+import os
 import sys
 import time
 import tkinter as tk
@@ -17,6 +19,8 @@ from PIL import Image, ImageTk
 from overlay_logic import OFFSET_STEPS, OverlayState
 from sprite_layers import CLICK, IDLE, MOUSE_MOVE, load_frames
 
+POSITIONS = {"좌상": (0, 0), "우상": (1, 0), "좌하": (0, 1),
+             "우하": (1, 1), "중앙": (0.5, 0.5)}
 KEY_COLOR = "#ff00ff"  # 투명 처리용 크로마키 (그림에 없는 색)
 SIZES = (220, 300, 400, 520)
 POLL_MS = 16
@@ -70,17 +74,65 @@ def bake_frames(size: int) -> dict[tuple[str, int, bool], ImageTk.PhotoImage]:
     combos = [(IDLE, 0), (CLICK, 0)] + [(MOUSE_MOVE, o) for o in OFFSET_STEPS]
     for state, offset in combos:
         for key_active in (False, True):
+            # 몸/책상/키보드는 고정. 마우스 손 위치는 mouse_move 프레임
+            # 자체에 그려져 있고, offset 단계는 같은 프레임을 공유한다.
+            # (프레임 전체를 밀면 이미지 전체가 움직여 보인다)
             img = sprites[(state, key_active)]
-            if state == MOUSE_MOVE and offset:
-                # 이동 방향으로 프레임 전체를 살짝 밀어 손 위치 변화를 강조
-                shifted = Image.new("RGBA", img.size, (0, 0, 0, 0))
-                shifted.alpha_composite(img, (offset * 3, 0))
-                img = shifted
             bg = Image.new("RGB", img.size, key_rgb)
             alpha = img.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
             bg.paste(img, (0, 0), alpha)
             frames[(state, offset, key_active)] = ImageTk.PhotoImage(bg)
     return frames
+
+
+def settings_path() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home())
+    return Path(base) / "bandi-desk" / "settings.json"
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads(settings_path().read_text(encoding="utf-8"))
+    except Exception:
+        return {"monitor": 0, "position": "우하", "size_idx": 1}
+
+
+def save_settings(s: dict) -> None:
+    try:
+        settings_path().parent.mkdir(parents=True, exist_ok=True)
+        settings_path().write_text(json.dumps(s, ensure_ascii=False),
+                                   encoding="utf-8")
+    except Exception:
+        pass
+
+
+def list_monitors() -> list[tuple[int, int, int, int]]:
+    """[(left, top, right, bottom)] 모니터 작업 영역 목록."""
+    if sys.platform != "win32":
+        return []
+    mons = []
+
+    class RECT(ctypes.Structure):
+        _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
+                    ("r", ctypes.c_long), ("b", ctypes.c_long)]
+
+    class INFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT),
+                    ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
+
+    CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p,
+                            ctypes.c_void_p, ctypes.POINTER(RECT),
+                            ctypes.c_void_p)
+
+    def cb(hmon, hdc, rect, data):
+        info = INFO(); info.cbSize = ctypes.sizeof(info)
+        ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(info))
+        w = info.rcWork
+        mons.append((w.l, w.t, w.r, w.b))
+        return True
+
+    ctypes.windll.user32.EnumDisplayMonitors(None, None, CB(cb), None)
+    return mons
 
 
 class Overlay:
@@ -97,7 +149,11 @@ class Overlay:
         if sys.platform == "win32":
             self.root.attributes("-transparentcolor", KEY_COLOR)
         self.root.configure(bg=KEY_COLOR)
-        self.size_idx = 1
+        self.settings = load_settings()
+        self.size_idx = max(0, min(len(SIZES) - 1,
+                                   int(self.settings.get("size_idx", 1))))
+        self._visible = True
+        self._tray = None
         self.frames = bake_frames(SIZES[self.size_idx])
         self.label = tk.Label(self.root, bg=KEY_COLOR, bd=0, highlightthickness=0)
         self.label.pack()
@@ -107,10 +163,9 @@ class Overlay:
         self._last_t = time.perf_counter()
         self._drag: tuple[int, int] | None = None
 
-        # 화면 오른쪽 아래에 배치
         self.root.update_idletasks()
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        self.root.geometry(f"+{sw - SIZES[self.size_idx] - 40}+{sh - 360}")
+        self._place()
+        self._start_tray()
 
         self.label.bind("<ButtonPress-1>", self._drag_start)
         self.label.bind("<B1-Motion>", self._drag_move)
@@ -125,35 +180,110 @@ class Overlay:
         if self._drag:
             self.root.geometry(f"+{e.x_root - self._drag[0]}+{e.y_root - self._drag[1]}")
 
+    def _place(self) -> None:
+        mons = list_monitors()
+        idx = int(self.settings.get("monitor", 0))
+        if mons and 0 <= idx < len(mons):
+            l, t, r, b = mons[idx]
+        else:
+            l, t = 0, 0
+            r, b = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        w = SIZES[self.size_idx]
+        h = round(w * 542 / 1000)
+        fx, fy = POSITIONS.get(self.settings.get("position", "우하"), (1, 1))
+        x = int(l + (r - l - w) * fx)
+        y = int(t + (b - t - h) * fy)
+        self.root.geometry(f"+{x}+{y}")
+
+    def _set(self, key, value) -> None:
+        self.settings[key] = value
+        save_settings(self.settings)
+        self._place()
+
+    def _toggle_visible(self) -> None:
+        self._visible = not self._visible
+        if self._visible:
+            self.root.deiconify(); self.root.attributes("-topmost", True)
+        else:
+            self.root.withdraw()  # 트레이에는 남음
+
+    def _quit(self) -> None:
+        if self._tray:
+            self._tray.stop()
+        self.root.destroy()
+
+    def _start_tray(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            from tray_win import TrayIcon
+            ico = settings_path().parent / "tray.ico"
+            ico.parent.mkdir(parents=True, exist_ok=True)
+            face = Image.open(asset_dir() / "moomin_idle.png").crop(
+                (280, 0, 640, 300))
+            face.save(ico, sizes=[(32, 32), (16, 16)])
+            self._tray = TrayIcon(
+                ico,
+                lambda: self.root.after(0, self._toggle_visible),
+                lambda: self.root.after(0, self._quit))
+            self._tray.start()
+        except Exception:
+            self._tray = None
+
     def _menu(self, e: tk.Event) -> None:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="크게", command=lambda: self._resize(1))
         m.add_command(label="작게", command=lambda: self._resize(-1))
+        mon_menu = tk.Menu(m, tearoff=0)
+        for i, (l, t, r, b) in enumerate(list_monitors()):
+            mon_menu.add_command(
+                label=f"모니터 {i + 1} ({r - l}x{b - t})",
+                command=lambda i=i: self._set("monitor", i))
+        m.add_cascade(label="모니터", menu=mon_menu)
+        pos_menu = tk.Menu(m, tearoff=0)
+        for name in POSITIONS:
+            pos_menu.add_command(label=name,
+                                 command=lambda n=name: self._set("position", n))
+        m.add_cascade(label="위치", menu=pos_menu)
+        m.add_command(label="숨기기 (트레이에 남음)",
+                      command=self._toggle_visible)
         m.add_separator()
-        m.add_command(label="종료", command=self.root.destroy)
+        m.add_command(label="종료", command=self._quit)
         m.tk_popup(e.x_root, e.y_root)
 
     def _resize(self, delta: int) -> None:
         self.size_idx = max(0, min(len(SIZES) - 1, self.size_idx + delta))
         self.frames = bake_frames(SIZES[self.size_idx])
         self._current = None
+        self.settings["size_idx"] = self.size_idx
+        save_settings(self.settings)
+        self._place()
 
     def _tick(self) -> None:
-        now = time.perf_counter()
-        dt_ms = max(1.0, (now - self._last_t) * 1000)
-        self._last_t = now
-        cx, cy, mouse_down, key_edge = self.sampler.sample()
-        # 오버레이 위에서 드래그 중이면 클릭 애니메이션과 겹치지 않게
-        if self._drag and mouse_down:
-            mouse_down = False
-        else:
-            self._drag = self._drag if mouse_down else None
-        frame_key = self.state.update(now * 1000, cx, cy,
-                                      mouse_down, key_edge, dt_ms)
-        if frame_key != self._current:
-            self._current = frame_key
-            self.label.configure(image=self.frames[frame_key])
-        self.root.after(POLL_MS, self._tick)
+        try:
+            now = time.perf_counter()
+            dt_ms = max(1.0, (now - self._last_t) * 1000)
+            self._last_t = now
+            cx, cy, mouse_down, key_edge = self.sampler.sample()
+            # 오버레이 위에서 드래그 중이면 클릭 애니메이션과 겹치지 않게
+            if self._drag and mouse_down:
+                mouse_down = False
+            else:
+                self._drag = self._drag if mouse_down else None
+            frame_key = self.state.update(now * 1000, cx, cy,
+                                          mouse_down, key_edge, dt_ms)
+            if frame_key != self._current:
+                img = self.frames.get(frame_key) or self.frames[(IDLE, 0, False)]
+                self.label.configure(image=img)
+                self._current = frame_key
+        except tk.TclError:
+            return  # 종료 중
+        except Exception:
+            pass  # 한 프레임 오류로 폴링 체인이 끊기지 않게
+        try:
+            self.root.after(POLL_MS, self._tick)
+        except tk.TclError:
+            pass
 
     def run(self) -> None:
         self.root.mainloop()

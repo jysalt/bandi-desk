@@ -57,6 +57,19 @@ class TestOverlayLogic(unittest.TestCase):
         self.assertEqual(quantize_offset(9), 2)
         self.assertEqual(quantize_offset(-9), -2)
 
+    def test_move_then_click_offset_zero(self):
+        s = OverlayState(); s.update(0,0,0,False,False)
+        for i in range(1,10): s.update(i*16,i*50,0,False,False)
+        state, offset, _ = s.update(200,450,0,True,False)
+        self.assertEqual((state,offset),(CLICK,0))
+
+    def test_move_then_stop_offset_zero(self):
+        s = OverlayState(); s.update(0,0,0,False,False)
+        for i in range(1,10): s.update(i*16,i*50,0,False,False)
+        for t in range(200,800,16):
+            state, offset, _ = s.update(t,450,0,False,False)
+            if state==IDLE: self.assertEqual(offset,0)
+
 
 if __name__ == "__main__":
     unittest.main()

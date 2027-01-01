@@ -9,7 +9,7 @@ import base64
 from collections import deque
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 HERE = Path(__file__).parent
 FRAMES = HERE / "assets" / "frames"
@@ -24,6 +24,10 @@ def remove_background(img: Image.Image) -> Image.Image:
     """가장자리에서 연결된 밝은 배경만 투명하게."""
     img = img.convert("RGB")
     w, h = img.size
+    # 선의 작은 틈으로 배경이 몸통 안으로 새지 않게, 어두운 픽셀을
+    # 팽창시킨 마스크로 벽을 만든다
+    gray = img.convert("L").point(lambda v: 255 if v < 242 else 0)
+    wall = gray.filter(ImageFilter.MaxFilter(9)).load()
     px = img.load()
     seen = bytearray(w * h)
     q = deque()
@@ -36,7 +40,7 @@ def remove_background(img: Image.Image) -> Image.Image:
         if seen[y * w + x]:
             continue
         r, g, b = px[x, y]
-        if r < 235 or g < 235 or b < 235:
+        if wall[x, y] or r < 235 or g < 235 or b < 235:
             continue
         seen[y * w + x] = 1
         for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):

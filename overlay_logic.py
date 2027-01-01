@@ -67,4 +67,7 @@ class OverlayState:
             self._key_until_ms = now_ms + KEY_HOLD_MS
         self.key_active = now_ms < self._key_until_ms
 
-        return self.mouse_state, quantize_offset(self.offset), self.key_active
+        # idle/click 프레임은 offset 0만 베이킹됨. 이동 후 정지/클릭 시
+        # 비0 offset을 반환하면 없는 프레임 키로 예외가 나 폴링이 끊긴다.
+        offset = quantize_offset(self.offset) if self.mouse_state == MOUSE_MOVE else 0
+        return self.mouse_state, offset, self.key_active
