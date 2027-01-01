@@ -19,8 +19,6 @@ from PIL import Image, ImageTk
 from overlay_logic import OverlayState
 from sprite_layers import CLICK, IDLE, load_frames
 
-POSITIONS = {"좌상": (0, 0), "우상": (1, 0), "좌하": (0, 1),
-             "우하": (1, 1), "중앙": (0.5, 0.5)}
 KEY_COLOR = "#ff00ff"  # 투명 처리용 크로마키 (그림에 없는 색)
 SIZES = (220, 300, 400, 520)
 POLL_MS = 16
@@ -91,7 +89,7 @@ def load_settings() -> dict:
     try:
         return json.loads(settings_path().read_text(encoding="utf-8"))
     except Exception:
-        return {"monitor": 0, "position": "우하", "size_idx": 1}
+        return {"size_idx": 1, "locked": False}
 
 
 def save_settings(s: dict) -> None:
@@ -101,35 +99,6 @@ def save_settings(s: dict) -> None:
                                    encoding="utf-8")
     except Exception:
         pass
-
-
-def list_monitors() -> list[tuple[int, int, int, int]]:
-    """[(left, top, right, bottom)] 모니터 작업 영역 목록."""
-    if sys.platform != "win32":
-        return []
-    mons = []
-
-    class RECT(ctypes.Structure):
-        _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
-                    ("r", ctypes.c_long), ("b", ctypes.c_long)]
-
-    class INFO(ctypes.Structure):
-        _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT),
-                    ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
-
-    CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p,
-                            ctypes.c_void_p, ctypes.POINTER(RECT),
-                            ctypes.c_void_p)
-
-    def cb(hmon, hdc, rect, data):
-        info = INFO(); info.cbSize = ctypes.sizeof(info)
-        ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(info))
-        w = info.rcWork
-        mons.append((w.l, w.t, w.r, w.b))
-        return True
-
-    ctypes.windll.user32.EnumDisplayMonitors(None, None, CB(cb), None)
-    return mons
 
 
 class Overlay:
@@ -169,33 +138,37 @@ class Overlay:
         self.label.bind("<ButtonPress-3>", self._menu)
         self.root.after(POLL_MS, self._tick)
 
+    @property
+    def locked(self) -> bool:
+        return bool(self.settings.get("locked", False))
+
     def _drag_start(self, e: tk.Event) -> None:
+        if self.locked:  # 위치 고정 시 드래그로 안 움직임
+            self._drag = None
+            return
         self._drag = (e.x_root - self.root.winfo_x(),
                       e.y_root - self.root.winfo_y())
 
     def _drag_move(self, e: tk.Event) -> None:
-        if self._drag:
-            self.root.geometry(f"+{e.x_root - self._drag[0]}+{e.y_root - self._drag[1]}")
+        if self._drag and not self.locked:
+            x, y = e.x_root - self._drag[0], e.y_root - self._drag[1]
+            self.root.geometry(f"+{x}+{y}")
+            self.settings["x"], self.settings["y"] = x, y
+            save_settings(self.settings)
+
+    def _toggle_lock(self) -> None:
+        self.settings["locked"] = not self.locked
+        self._drag = None
+        save_settings(self.settings)
 
     def _place(self) -> None:
-        mons = list_monitors()
-        idx = int(self.settings.get("monitor", 0))
-        if mons and 0 <= idx < len(mons):
-            l, t, r, b = mons[idx]
-        else:
-            l, t = 0, 0
-            r, b = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        # 저장된 위치 그대로 (모니터 경계 넘어 드래그한 위치 포함),
+        # 없으면 기본 화면 우하단
         w = SIZES[self.size_idx]
         h = round(w * 617 / 1000)  # 귀 여백 포함 스프라이트 비율
-        fx, fy = POSITIONS.get(self.settings.get("position", "우하"), (1, 1))
-        x = int(l + (r - l - w) * fx)
-        y = int(t + (b - t - h) * fy)
+        x = int(self.settings.get("x", self.root.winfo_screenwidth() - w))
+        y = int(self.settings.get("y", self.root.winfo_screenheight() - h))
         self.root.geometry(f"+{x}+{y}")
-
-    def _set(self, key, value) -> None:
-        self.settings[key] = value
-        save_settings(self.settings)
-        self._place()
 
     def _toggle_visible(self) -> None:
         self._visible = not self._visible
@@ -231,17 +204,9 @@ class Overlay:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="크게", command=lambda: self._resize(1))
         m.add_command(label="작게", command=lambda: self._resize(-1))
-        mon_menu = tk.Menu(m, tearoff=0)
-        for i, (l, t, r, b) in enumerate(list_monitors()):
-            mon_menu.add_command(
-                label=f"모니터 {i + 1} ({r - l}x{b - t})",
-                command=lambda i=i: self._set("monitor", i))
-        m.add_cascade(label="모니터", menu=mon_menu)
-        pos_menu = tk.Menu(m, tearoff=0)
-        for name in POSITIONS:
-            pos_menu.add_command(label=name,
-                                 command=lambda n=name: self._set("position", n))
-        m.add_cascade(label="위치", menu=pos_menu)
+        m.add_checkbutton(label="위치 고정", onvalue=True, offvalue=False,
+                          variable=tk.BooleanVar(value=self.locked),
+                          command=self._toggle_lock)
         m.add_command(label="숨기기 (트레이에 남음)",
                       command=self._toggle_visible)
         m.add_separator()
@@ -254,7 +219,6 @@ class Overlay:
         self._current = None
         self.settings["size_idx"] = self.size_idx
         save_settings(self.settings)
-        self._place()
 
     def _tick(self) -> None:
         try:

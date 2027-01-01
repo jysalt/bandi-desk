@@ -16,7 +16,13 @@ FRAMES = HERE / "assets" / "frames"
 OUT = HERE / "assets"
 CROP = (280, 120, 1480, 860)  # 귀 위 여백 확보 (귀 잘림 방지)
 WIDTH = 1000
-NAMES = ("moomin_idle", "moomin_click", "moomin_key", "moomin_both")
+NAMES = ("moomin_idle", "moomin_click")
+# 키보드 손 폴리곤 (1000x617 스프라이트 좌표). 손목 각도를 바꾸지 않고
+# 손 전체를 위로 옮겨 통통 치는 프레임을 만든다.
+KEY_HAND_POLY = [(592, 458), (545, 482), (515, 512), (508, 532),
+                 (522, 546), (548, 548), (572, 540), (585, 528),
+                 (625, 514), (658, 502), (668, 494), (640, 472), (615, 460)]
+KEY_BOUNCE_DY = 18
 
 
 def remove_background(img: Image.Image) -> Image.Image:
@@ -76,18 +82,49 @@ def fill_white_desk(img: Image.Image) -> Image.Image:
     return base
 
 
+def bounce_keyboard_hand(img: Image.Image) -> Image.Image:
+    """키보드 손 전체를 손목 각도 그대로 위로 옮긴 프레임.
+
+    손목 꺾기/손가락 처짐 없이 통통 튀는 느낌만 낸다.
+    원래 손 자리 아래 키보드는 옆 키를 복제해 메운다.
+    """
+    mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(mask).polygon(KEY_HAND_POLY, fill=255)
+    hand = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    hand.paste(img, (0, 0), mask.filter(ImageFilter.MinFilter(5)))
+    base = img.copy()
+    white = Image.new("RGBA", img.size, (255, 255, 255, 255))
+    base.paste(white, (0, 0), mask.filter(ImageFilter.MaxFilter(5)))
+    clone = img.crop((600, 500, 695, 555))
+    cmask = Image.new("L", (95, 55), 0)
+    ImageDraw.Draw(cmask).polygon(
+        [(x - 505, y - 500) for x, y in KEY_HAND_POLY], fill=255)
+    base.paste(clone, (505, 500), cmask.filter(ImageFilter.MinFilter(3)))
+    base.alpha_composite(hand, (0, -KEY_BOUNCE_DY))
+    return base
+
+
+def save(img: Image.Image, name: str) -> None:
+    path = OUT / (name + ".png")
+    img.save(path)
+    (OUT / (name + ".png.b64")).write_text(
+        base64.b64encode(path.read_bytes()).decode())
+    print(name, img.size)
+
+
 def main() -> None:
+    made = {}
     for name in NAMES:
         src = next(FRAMES.glob(name + ".*"))
         img = Image.open(src).convert("RGB").crop(CROP)
         img = img.resize((WIDTH, round(img.height * WIDTH / img.width)),
                          Image.LANCZOS)
         img = fill_white_desk(remove_background(img))
-        path = OUT / (name + ".png")
-        img.save(path)
-        (OUT / (name + ".png.b64")).write_text(
-            base64.b64encode(path.read_bytes()).decode())
-        print(name, img.size)
+        made[name] = img
+        save(img, name)
+    # key = idle에서 키보드 손만 통통, both = click에서 키보드 손만 통통
+    save(bounce_keyboard_hand(made["moomin_idle"]), "moomin_key")
+    save(bounce_keyboard_hand(made["moomin_click"]), "moomin_both")
 
 
 if __name__ == "__main__":
