@@ -9,7 +9,10 @@ WH_KEYBOARD_LL / WH_MOUSE_LL 훅과 Raw Input(RIDEV_INPUTSINK)을 병행한다.
 마지막 입력 시각만 남긴다. 콜백은 즉시 CallNextHookEx로 넘긴다.
 """
 import ctypes
+import os
+import subprocess
 import sys
+from contextlib import contextmanager
 import threading
 import time
 
@@ -300,6 +303,25 @@ def is_elevated() -> bool:
     return rid is not None and rid >= 0x3000
 
 
+@contextmanager
+def _without_pyinstaller_env():
+    """onefile 부트로더 환경변수를 잠시 지운다.
+
+    PyInstaller onefile 자식 프로세스는 _PYI_* 환경변수로 부모 부트로더를
+    가리킨다. 이 상태로 ShellExecute(run as) 재실행하면 새 exe가 자신을
+    옛 부모의 자식으로 착각해, 부모 종료 후
+    "Security validation failure: invalid originating onefile parent
+    process (PID not found)" 오류와 임시 폴더(_MEI...) 삭제 실패가 난다.
+    승격 실행 동안만 지우고, 거부돼 계속 실행하면 원래대로 복원한다.
+    """
+    removed = {k: os.environ.pop(k) for k in list(os.environ)
+               if k.startswith(("_PYI", "_MEI"))}
+    try:
+        yield
+    finally:
+        os.environ.update(removed)
+
+
 def relaunch_elevated() -> bool:
     """관리자 권한으로 다시 실행 (UAC). 성공하면 True, 거부하면 False."""
     if sys.platform != "win32":
@@ -310,9 +332,10 @@ def relaunch_elevated() -> bool:
         else:
             exe = sys.executable
             args = [sys.argv[0]] + sys.argv[1:]
-        params = " ".join(f'"{a}"' if " " in a else a for a in args)
-        rc = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", exe, params, None, 1)  # SW_SHOWNORMAL
+        params = subprocess.list2cmdline(args)
+        with _without_pyinstaller_env():
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", exe, params, None, 1)  # SW_SHOWNORMAL
         return int(rc) > 32
     except Exception:
         return False

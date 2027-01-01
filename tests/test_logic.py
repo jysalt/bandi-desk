@@ -1,8 +1,10 @@
 import sys
+import os
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+from input_win import _without_pyinstaller_env
 from overlay_logic import InputArbiter, OverlayState
 from sprite_layers import CLICK, IDLE
 
@@ -67,6 +69,23 @@ class TestOverlayLogic(unittest.TestCase):
         self.assertEqual(a.update(True, False), "kbm")   # 패드 놓기 전엔 유지
         self.assertEqual(a.update(False, False), "kbm")
         self.assertEqual(a.update(True, False), "pad")   # 다시 입력하면 복귀
+
+
+    def test_elevation_strips_pyinstaller_env(self):
+        # 승격 재실행 시 onefile 부모 환경변수가 새 exe로 넘어가면
+        # "invalid originating onefile parent process" 오류가 난다
+        os.environ["_PYI_PARENT_PROCESS_LEVEL"] = "1"
+        os.environ["_MEIPASS2"] = "x"
+        os.environ["BANDI_KEEP"] = "1"
+        try:
+            with _without_pyinstaller_env():
+                self.assertNotIn("_PYI_PARENT_PROCESS_LEVEL", os.environ)
+                self.assertNotIn("_MEIPASS2", os.environ)
+                self.assertEqual(os.environ["BANDI_KEEP"], "1")
+            self.assertEqual(os.environ["_PYI_PARENT_PROCESS_LEVEL"], "1")
+        finally:
+            for k in ("_PYI_PARENT_PROCESS_LEVEL", "_MEIPASS2", "BANDI_KEEP"):
+                os.environ.pop(k, None)
 
 
 if __name__ == "__main__":
