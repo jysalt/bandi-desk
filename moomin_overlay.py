@@ -1,6 +1,6 @@
 """반디데스크 (Windows).
 
-사용자의 마우스 이동/클릭/키보드 입력을 따라 무민이 움직인다.
+사용자의 마우스 클릭/키보드 입력을 따라 무민이 움직인다.
 손 역할 고정: 왼쪽 손=마우스, 오른쪽 손=키보드(한 손만). 시선 7시 고정.
 - 입력 감지: ctypes GetAsyncKeyState / GetCursorPos 폴링만 사용.
 - 어떤 키를 눌렀는지는 기록·저장·전송하지 않는다. 눌림 여부(bool)만 본다.
@@ -16,8 +16,8 @@ from pathlib import Path
 
 from PIL import Image, ImageTk
 
-from overlay_logic import OFFSET_STEPS, OverlayState
-from sprite_layers import CLICK, IDLE, MOUSE_MOVE, load_frames
+from overlay_logic import OverlayState
+from sprite_layers import CLICK, IDLE, load_frames
 
 POSITIONS = {"좌상": (0, 0), "우상": (1, 0), "좌하": (0, 1),
              "우하": (1, 1), "중앙": (0.5, 0.5)}
@@ -71,12 +71,9 @@ def bake_frames(size: int) -> dict[tuple[str, int, bool], ImageTk.PhotoImage]:
     sprites = load_frames(asset_dir(), size)
     frames: dict[tuple[str, int, bool], ImageTk.PhotoImage] = {}
     key_rgb = (255, 0, 255)
-    combos = [(IDLE, 0), (CLICK, 0)] + [(MOUSE_MOVE, o) for o in OFFSET_STEPS]
+    combos = [(IDLE, 0), (CLICK, 0)]
     for state, offset in combos:
         for key_active in (False, True):
-            # 몸/책상/키보드는 고정. 마우스 손 위치는 mouse_move 프레임
-            # 자체에 그려져 있고, offset 단계는 같은 프레임을 공유한다.
-            # (프레임 전체를 밀면 이미지 전체가 움직여 보인다)
             img = sprites[(state, key_active)]
             bg = Image.new("RGB", img.size, key_rgb)
             alpha = img.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
@@ -189,7 +186,7 @@ class Overlay:
             l, t = 0, 0
             r, b = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         w = SIZES[self.size_idx]
-        h = round(w * 542 / 1000)
+        h = round(w * 617 / 1000)  # 귀 여백 포함 스프라이트 비율
         fx, fy = POSITIONS.get(self.settings.get("position", "우하"), (1, 1))
         x = int(l + (r - l - w) * fx)
         y = int(t + (b - t - h) * fy)
@@ -220,7 +217,7 @@ class Overlay:
             ico = settings_path().parent / "tray.ico"
             ico.parent.mkdir(parents=True, exist_ok=True)
             face = Image.open(asset_dir() / "moomin_idle.png").crop(
-                (280, 0, 640, 300))
+                (280, 20, 640, 340))
             face.save(ico, sizes=[(32, 32), (16, 16)])
             self._tray = TrayIcon(
                 ico,

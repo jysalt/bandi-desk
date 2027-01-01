@@ -9,15 +9,14 @@ import base64
 from collections import deque
 from pathlib import Path
 
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 HERE = Path(__file__).parent
 FRAMES = HERE / "assets" / "frames"
 OUT = HERE / "assets"
-CROP = (280, 160, 1480, 860)
+CROP = (280, 120, 1480, 860)  # 귀 위 여백 확보 (귀 잘림 방지)
 WIDTH = 1000
-NAMES = ("moomin_idle", "moomin_click", "moomin_key",
-         "moomin_mouse_move", "moomin_both")
+NAMES = ("moomin_idle", "moomin_click", "moomin_key", "moomin_both")
 
 
 def remove_background(img: Image.Image) -> Image.Image:
@@ -57,13 +56,33 @@ def remove_background(img: Image.Image) -> Image.Image:
     return out
 
 
+def fill_white_desk(img: Image.Image) -> Image.Image:
+    """책상 선 아래 면을 흰색으로 채워 투명 배경과 구분되게 한다.
+
+    책상 선은 프레임 좌표에서 y = 576 + 0.161 * x_crop (실측).
+    리사이즈 후 좌표로 환산해 그 아래 투명 픽셀만 흰색 불투명으로.
+    """
+    w, h = img.size
+    scale = w / (CROP[2] - CROP[0])
+    y0 = scale * (576 - CROP[1])
+    y1 = y0 + 0.161 * w
+    desk = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(desk).polygon([(0, y0), (w, y1), (w, h), (0, h)], fill=255)
+    white = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+    # 책상 영역을 먼저 깔고 스프라이트를 위에 합성 (선/패드/키보드 유지)
+    base = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    base.paste(white, (0, 0), desk)
+    base.alpha_composite(img)
+    return base
+
+
 def main() -> None:
     for name in NAMES:
         src = next(FRAMES.glob(name + ".*"))
         img = Image.open(src).convert("RGB").crop(CROP)
         img = img.resize((WIDTH, round(img.height * WIDTH / img.width)),
                          Image.LANCZOS)
-        img = remove_background(img)
+        img = fill_white_desk(remove_background(img))
         path = OUT / (name + ".png")
         img.save(path)
         (OUT / (name + ".png.b64")).write_text(

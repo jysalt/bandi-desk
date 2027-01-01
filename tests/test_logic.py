@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from overlay_logic import OverlayState, quantize_offset
-from sprite_layers import CLICK, IDLE, MOUSE_MOVE
+from overlay_logic import OverlayState
+from sprite_layers import CLICK, IDLE
 
 
 class TestOverlayLogic(unittest.TestCase):
@@ -40,35 +40,12 @@ class TestOverlayLogic(unittest.TestCase):
         self.assertEqual(state, CLICK)
         self.assertTrue(key)  # 양쪽 손 동시
 
-    def test_mouse_move_direction(self):
+    def test_mouse_move_no_animation(self):
         s = OverlayState()
         s.update(0, 500, 500, False, False)
-        state, offset, _ = s.update(16, 560, 500, False, False)
-        self.assertEqual(state, MOUSE_MOVE)
-        self.assertGreater(offset, 0)
-        s2 = OverlayState()
-        s2.update(0, 500, 500, False, False)
-        state, offset, _ = s2.update(16, 440, 500, False, False)
-        self.assertEqual(state, MOUSE_MOVE)
-        self.assertLess(offset, 0)
-
-    def test_quantize_offset(self):
-        self.assertEqual(quantize_offset(0.4), 0)
-        self.assertEqual(quantize_offset(9), 2)
-        self.assertEqual(quantize_offset(-9), -2)
-
-    def test_move_then_click_offset_zero(self):
-        s = OverlayState(); s.update(0,0,0,False,False)
-        for i in range(1,10): s.update(i*16,i*50,0,False,False)
-        state, offset, _ = s.update(200,450,0,True,False)
-        self.assertEqual((state,offset),(CLICK,0))
-
-    def test_move_then_stop_offset_zero(self):
-        s = OverlayState(); s.update(0,0,0,False,False)
-        for i in range(1,10): s.update(i*16,i*50,0,False,False)
-        for t in range(200,800,16):
-            state, offset, _ = s.update(t,450,0,False,False)
-            if state==IDLE: self.assertEqual(offset,0)
+        # 빠르게 움직여도 이동 애니메이션 없이 idle 유지
+        self.assertEqual(s.update(16, 900, 900, False, False), (IDLE, 0, False))
+        self.assertEqual(s.update(32, 100, 100, False, False), (IDLE, 0, False))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,6 @@ from pathlib import Path
 from PIL import Image
 
 IDLE = "idle"
-MOUSE_MOVE = "mouse_move"
 CLICK = "click"
 KEY = "key"
 
@@ -19,8 +18,6 @@ _FILES = {
     (IDLE, True): "moomin_key.png",
     (CLICK, False): "moomin_click.png",
     (CLICK, True): "moomin_both.png",
-    (MOUSE_MOVE, False): "moomin_mouse_move.png",
-    (MOUSE_MOVE, True): "moomin_both.png",
 }
 
 
