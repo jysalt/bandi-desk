@@ -17,6 +17,7 @@ from pathlib import Path
 
 from PIL import Image, ImageTk
 
+from autostart_win import is_enabled as autostart_enabled, set_enabled as autostart_set
 from input_win import GlobalInput, foreground_higher_integrity, is_elevated, relaunch_elevated
 from overlay_logic import InputArbiter, OverlayState
 from sprite_layers import CLICK, IDLE, load_frames
@@ -247,6 +248,16 @@ class Overlay:
         self._drag = None
         save_settings(self.settings)
 
+    def _toggle_always_admin(self) -> None:
+        self.settings["always_admin"] = not bool(
+            self.settings.get("always_admin", True))
+        save_settings(self.settings)
+        if self.settings["always_admin"] and not is_elevated():
+            self._relaunch_elevated()
+
+    def _toggle_autostart(self) -> None:
+        autostart_set(not autostart_enabled())
+
     def _place(self) -> None:
         # 저장된 위치 그대로 (모니터 경계 넘어 드래그한 위치 포함),
         # 없으면 기본 화면 우하단
@@ -274,11 +285,13 @@ class Overlay:
             return
         try:
             from tray_win import TrayIcon
-            ico = settings_path().parent / "tray.ico"
-            ico.parent.mkdir(parents=True, exist_ok=True)
-            face = Image.open(asset_dir() / "moomin_idle.png").crop(
-                (280, 20, 640, 340))
-            face.save(ico, sizes=[(32, 32), (16, 16)])
+            ico = asset_dir() / "icon_candidates" / "icon1_sky_face.ico"
+            if not ico.exists():
+                ico = settings_path().parent / "tray.ico"
+                ico.parent.mkdir(parents=True, exist_ok=True)
+                face = Image.open(asset_dir() / "moomin_idle.png").crop(
+                    (280, 20, 640, 340))
+                face.save(ico, sizes=[(32, 32), (16, 16)])
             self._tray = TrayIcon(
                 ico,
                 lambda: self.root.after(0, self._toggle_visible),
@@ -301,11 +314,15 @@ class Overlay:
         m.add_checkbutton(label="위치 고정", onvalue=True, offvalue=False,
                           variable=tk.BooleanVar(value=self.locked),
                           command=self._toggle_lock)
-        if not is_elevated():
-            m.add_command(label="관리자 권한으로 다시 실행 (게임 입력 안 될 때)",
-                          command=self._relaunch_elevated)
-        m.add_command(label="숨기기 (트레이에 남음)",
-                      command=self._toggle_visible)
+        m.add_checkbutton(
+            label="항상 관리자 권한으로 실행", onvalue=True, offvalue=False,
+            variable=tk.BooleanVar(
+                value=bool(self.settings.get("always_admin", True))),
+            command=self._toggle_always_admin)
+        m.add_checkbutton(
+            label="윈도우 시작 시 실행", onvalue=True, offvalue=False,
+            variable=tk.BooleanVar(value=autostart_enabled()),
+            command=self._toggle_autostart)
         m.add_separator()
         m.add_command(label="종료", command=self._quit)
         m.tk_popup(e.x_root, e.y_root)
@@ -380,5 +397,15 @@ class Overlay:
         self.root.mainloop()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    # 관리자 권한으로 계속 켜지게: 기본 켜짐. 승격 성공하면 이 프로세스는 종료,
+    # UAC 거부하면 일반 권한으로 계속 실행(게임 입력은 막힐 수 있음).
+    settings = load_settings()
+    if (sys.platform == "win32" and settings.get("always_admin", True)
+            and not is_elevated() and relaunch_elevated()):
+        return
     Overlay().run()
+
+
+if __name__ == "__main__":
+    main()
