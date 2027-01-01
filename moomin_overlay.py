@@ -63,7 +63,7 @@ class InputSampler:
         return pt.x, pt.y, mouse_down, key_edge
 
 
-def bake_frames(size: int) -> dict[tuple[str, int, bool], ImageTk.PhotoImage]:
+def bake_frames(size: int, flipped: bool = False) -> dict[tuple[str, int, bool], ImageTk.PhotoImage]:
     """마우스 상태 x 손 위치 x 키보드 활성 조합을 미리 합성해 캐싱한다.
     동시 입력 시 양쪽 손이 동시에 움직이는 프레임이 포함된다."""
     sprites = load_frames(asset_dir(), size)
@@ -73,6 +73,8 @@ def bake_frames(size: int) -> dict[tuple[str, int, bool], ImageTk.PhotoImage]:
     for state, offset in combos:
         for key_active in (False, True):
             img = sprites[(state, key_active)]
+            if flipped:
+                img = img.transpose(Image.FLIP_LEFT_RIGHT)
             bg = Image.new("RGB", img.size, key_rgb)
             alpha = img.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
             bg.paste(img, (0, 0), alpha)
@@ -120,13 +122,14 @@ class Overlay:
                                    int(self.settings.get("size_idx", 1))))
         self._visible = True
         self._tray = None
-        self.frames = bake_frames(SIZES[self.size_idx])
+        self.frames = bake_frames(SIZES[self.size_idx], self.flipped)
         self.label = tk.Label(self.root, bg=KEY_COLOR, bd=0, highlightthickness=0)
         self.label.pack()
         self.state = OverlayState()
         self.sampler = InputSampler()
         self._current: tuple[str, int, bool] | None = None
         self._last_t = time.perf_counter()
+        self._last_topmost = 0.0
         self._drag: tuple[int, int] | None = None
 
         self.root.update_idletasks()
@@ -142,6 +145,22 @@ class Overlay:
     def locked(self) -> bool:
         return bool(self.settings.get("locked", False))
 
+    @property
+    def flipped(self) -> bool:
+        return bool(self.settings.get("flipped", False))
+
+    def _assert_topmost(self) -> None:
+        """게임(테두리 없는 창)이 topmost를 가져가도 주기적으로 다시 올린다."""
+        if sys.platform != "win32" or not self._visible:
+            return
+        try:
+            u = ctypes.windll.user32
+            hwnd = u.GetAncestor(self.root.winfo_id(), 2) or self.root.winfo_id()
+            # HWND_TOPMOST=-1, SWP_NOMOVE|NOSIZE|NOACTIVATE|SHOWWINDOW
+            u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0002|0x0001|0x0010|0x0040)
+        except Exception:
+            pass
+
     def _drag_start(self, e: tk.Event) -> None:
         if self.locked:  # 위치 고정 시 드래그로 안 움직임
             self._drag = None
@@ -155,6 +174,12 @@ class Overlay:
             self.root.geometry(f"+{x}+{y}")
             self.settings["x"], self.settings["y"] = x, y
             save_settings(self.settings)
+
+    def _toggle_flip(self) -> None:
+        self.settings["flipped"] = not self.flipped
+        self.frames = bake_frames(SIZES[self.size_idx], self.flipped)
+        self._current = None
+        save_settings(self.settings)
 
     def _toggle_lock(self) -> None:
         self.settings["locked"] = not self.locked
@@ -204,6 +229,9 @@ class Overlay:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="크게", command=lambda: self._resize(1))
         m.add_command(label="작게", command=lambda: self._resize(-1))
+        m.add_checkbutton(label="좌우반전", onvalue=True, offvalue=False,
+                          variable=tk.BooleanVar(value=self.flipped),
+                          command=self._toggle_flip)
         m.add_checkbutton(label="위치 고정", onvalue=True, offvalue=False,
                           variable=tk.BooleanVar(value=self.locked),
                           command=self._toggle_lock)
@@ -215,7 +243,7 @@ class Overlay:
 
     def _resize(self, delta: int) -> None:
         self.size_idx = max(0, min(len(SIZES) - 1, self.size_idx + delta))
-        self.frames = bake_frames(SIZES[self.size_idx])
+        self.frames = bake_frames(SIZES[self.size_idx], self.flipped)
         self._current = None
         self.settings["size_idx"] = self.size_idx
         save_settings(self.settings)
@@ -225,6 +253,9 @@ class Overlay:
             now = time.perf_counter()
             dt_ms = max(1.0, (now - self._last_t) * 1000)
             self._last_t = now
+            if now - self._last_topmost > 0.4:
+                self._last_topmost = now
+                self._assert_topmost()
             cx, cy, mouse_down, key_edge = self.sampler.sample()
             # 오버레이 위에서 드래그 중이면 클릭 애니메이션과 겹치지 않게
             if self._drag and mouse_down:
