@@ -22,7 +22,7 @@ jobs:
       - name: Build single-file EXE
         run: >
           python -m PyInstaller --onefile --windowed --clean --noconfirm
-          --name bandi-desk --add-data "assets;assets"
+          --name bandi-desk --icon "assets/icon_candidates/icon4_pink_circle.ico" --add-data "assets;assets"
           moomin_overlay.py
       - uses: actions/upload-artifact@v4
         with:
