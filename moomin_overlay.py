@@ -63,6 +63,36 @@ class InputSampler:
         return pt.x, pt.y, mouse_down, key_edge
 
 
+class PadSampler:
+    """XInput 폴링. 버튼/트리거/스틱 입력 여부(bool)만 본다."""
+    def __init__(self) -> None:
+        self._x = None
+        if sys.platform == "win32":
+            for name in ("xinput1_4", "xinput1_3", "xinput9_1_0"):
+                try:
+                    self._x = getattr(ctypes.windll, name); break
+                except Exception:
+                    pass
+    def active(self) -> bool:
+        if not self._x:
+            return False
+        class GP(ctypes.Structure):
+            _fields_ = [("buttons", ctypes.c_ushort), ("lt", ctypes.c_ubyte),
+                        ("rt", ctypes.c_ubyte), ("lx", ctypes.c_short),
+                        ("ly", ctypes.c_short), ("rx", ctypes.c_short),
+                        ("ry", ctypes.c_short)]
+        class ST(ctypes.Structure):
+            _fields_ = [("packet", ctypes.c_ulong), ("gp", GP)]
+        for i in range(4):
+            st = ST()
+            if self._x.XInputGetState(i, ctypes.byref(st)) == 0:
+                g = st.gp
+                if g.buttons or g.lt > 30 or g.rt > 30 or max(
+                        abs(g.lx), abs(g.ly), abs(g.rx), abs(g.ry)) > 8000:
+                    return True
+        return False
+
+
 def bake_frames(size: int, flipped: bool = False) -> dict[tuple[str, int, bool], ImageTk.PhotoImage]:
     """마우스 상태 x 손 위치 x 키보드 활성 조합을 미리 합성해 캐싱한다.
     동시 입력 시 양쪽 손이 동시에 움직이는 프레임이 포함된다."""
@@ -79,6 +109,20 @@ def bake_frames(size: int, flipped: bool = False) -> dict[tuple[str, int, bool],
             alpha = img.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
             bg.paste(img, (0, 0), alpha)
             frames[(state, offset, key_active)] = ImageTk.PhotoImage(bg)
+    for name, key in (("moomin_pad.png", ("pad", 0, False)),
+                      ("moomin_pad_active.png", ("pad", 0, True))):
+        try:
+            img = Image.open(asset_dir() / name).convert("RGBA")
+            img = img.resize((size, round(img.height * size / img.width)),
+                             Image.LANCZOS)
+            if flipped:
+                img = img.transpose(Image.FLIP_LEFT_RIGHT)
+            bg = Image.new("RGB", img.size, key_rgb)
+            alpha = img.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
+            bg.paste(img, (0, 0), alpha)
+            frames[key] = ImageTk.PhotoImage(bg)
+        except Exception:
+            pass
     return frames
 
 
@@ -127,6 +171,9 @@ class Overlay:
         self.label.pack()
         self.state = OverlayState()
         self.sampler = InputSampler()
+        self.pad = PadSampler()
+        self._mode = "kbm"
+        self._pad_until = 0.0
         self._current: tuple[str, int, bool] | None = None
         self._last_t = time.perf_counter()
         self._last_topmost = 0.0
@@ -262,8 +309,16 @@ class Overlay:
                 mouse_down = False
             else:
                 self._drag = self._drag if mouse_down else None
-            frame_key = self.state.update(now * 1000, cx, cy,
-                                          mouse_down, key_edge, dt_ms)
+            if self.pad.active():
+                self._mode = "pad"
+                self._pad_until = now + 0.15
+            elif mouse_down or key_edge:
+                self._mode = "kbm"
+            if self._mode == "pad" and ("pad", 0, False) in self.frames:
+                frame_key = ("pad", 0, now < self._pad_until)
+            else:
+                frame_key = self.state.update(now * 1000, cx, cy,
+                                              mouse_down, key_edge, dt_ms)
             if frame_key != self._current:
                 img = self.frames.get(frame_key) or self.frames[(IDLE, 0, False)]
                 self.label.configure(image=img)
