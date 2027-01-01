@@ -285,7 +285,7 @@ class Overlay:
             return
         try:
             from tray_win import TrayIcon
-            ico = asset_dir() / "icon_candidates" / "icon1_sky_face.ico"
+            ico = asset_dir() / "icon_candidates" / "icon4_pink_circle.ico"
             if not ico.exists():
                 ico = settings_path().parent / "tray.ico"
                 ico.parent.mkdir(parents=True, exist_ok=True)
