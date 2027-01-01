@@ -3,7 +3,7 @@
 사용자의 마우스 클릭/키보드 입력을 따라 무민이 움직인다.
 손 역할 고정: 왼쪽 손=마우스, 오른쪽 손=키보드(한 손만). 시선 7시 고정.
 - 입력 감지: 저수준 훅 + Raw Input + GetAsyncKeyState 폴링 병행.
-  관리자 권한 게임에서 막히면 자동 승격(UAC)을 제안한다.
+  처음부터 관리자 권한으로 실행한다 (설정으로 끌 수 없음).
 - 어떤 키를 눌렀는지는 기록·저장·전송하지 않는다. 눌림 여부(bool)만 본다.
 - 자동실행/서비스 설치 없음. 우클릭 메뉴로 크기 조절/종료.
 """
@@ -145,9 +145,11 @@ def settings_path() -> Path:
 
 def load_settings() -> dict:
     try:
-        return json.loads(settings_path().read_text(encoding="utf-8"))
+        settings = json.loads(settings_path().read_text(encoding="utf-8"))
     except Exception:
         return {"size_idx": 1, "locked": False}
+    settings.pop("always_admin", None)  # 옛 설정: 이제 항상 관리자 권한
+    return settings
 
 
 def save_settings(s: dict) -> None:
@@ -248,13 +250,6 @@ class Overlay:
         self._drag = None
         save_settings(self.settings)
 
-    def _toggle_always_admin(self) -> None:
-        self.settings["always_admin"] = not bool(
-            self.settings.get("always_admin", True))
-        save_settings(self.settings)
-        if self.settings["always_admin"] and not is_elevated():
-            self._relaunch_elevated()
-
     def _toggle_autostart(self) -> None:
         autostart_set(not autostart_enabled())
 
@@ -301,7 +296,7 @@ class Overlay:
             self._tray = None
 
     def _relaunch_elevated(self) -> None:
-        # 메뉴에서 사용자가 직접 누른 승격이라 루프 방지 플래그를 우회한다
+        # 시작 승격을 거부한 뒤 게임에서 다시 제안하는 경우라 플래그를 우회한다
         if relaunch_elevated(force=True):
             self._quit()
 
@@ -315,11 +310,6 @@ class Overlay:
         m.add_checkbutton(label="위치 고정", onvalue=True, offvalue=False,
                           variable=tk.BooleanVar(value=self.locked),
                           command=self._toggle_lock)
-        m.add_checkbutton(
-            label="항상 관리자 권한으로 실행", onvalue=True, offvalue=False,
-            variable=tk.BooleanVar(
-                value=bool(self.settings.get("always_admin", True))),
-            command=self._toggle_always_admin)
         m.add_checkbutton(
             label="윈도우 시작 시 실행", onvalue=True, offvalue=False,
             variable=tk.BooleanVar(value=autostart_enabled()),
@@ -399,11 +389,9 @@ class Overlay:
 
 
 def main() -> None:
-    # 관리자 권한으로 계속 켜지게: 기본 켜짐. 승격 성공하면 이 프로세스는 종료,
-    # UAC 거부하면 일반 권한으로 계속 실행(게임 입력은 막힐 수 있음).
-    settings = load_settings()
-    if (sys.platform == "win32" and settings.get("always_admin", True)
-            and not is_elevated() and relaunch_elevated()):
+    # 처음부터 관리자 권한으로 실행 (설정 없음). 승격 성공하면 이 프로세스는
+    # 종료, UAC 거부하면 일반 권한으로 계속 실행(게임 입력은 막힐 수 있음).
+    if sys.platform == "win32" and not is_elevated() and relaunch_elevated():
         return
     Overlay().run()
 
